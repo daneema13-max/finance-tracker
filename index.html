@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <title>Freelance Tracker KE</title>
+    <style>
+        :root { --primary: #4a86e8; --danger: #ea4335; --success: #34a853; --bg: #f5f5f5; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: var(--bg); margin: 0; padding: 15px; color: #333; }
+        .container { max-width: 600px; margin: 0 auto; }
+        h1 { text-align: center; color: var(--primary); font-size: 24px; margin-bottom: 20px; }
+        .card { background: white; padding: 20px; border-radius: 12px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); margin-bottom: 20px; }
+        label { display: block; font-weight: 600; margin-bottom: 8px; font-size: 14px; }
+        select, input, textarea { width: 100%; padding: 12px; border: 1px solid #ddd; border-radius: 8px; box-sizing: border-box; font-size: 16px; -webkit-appearance: none; margin-bottom: 15px; background: white; }
+        button { width: 100%; padding: 15px; background: var(--primary); color: white; border: none; border-radius: 8px; font-size: 18px; font-weight: bold; cursor: pointer; }
+        button:active { opacity: 0.8; }
+        .status-bar { text-align: center; font-size: 12px; margin-bottom: 15px; padding: 5px; border-radius: 20px; }
+        .online { background: #e6f4ea; color: var(--success); }
+        .offline { background: #fce8e6; color: var(--danger); }
+        .parsed-preview { background: #e8f0fe; padding: 10px; border-radius: 8px; font-size: 14px; margin-bottom: 15px; border-left: 4px solid var(--primary); }
+        
+        /* Helper for hidden sections */
+        .section-hidden { display: none; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>Freelance Tracker</h1>
+    
+    <div id="statusBar" class="status-bar offline">● Checking connection...</div>
+
+    <!-- Pending Sync Card -->
+    <div class="card" id="pendingCard" style="display:none;">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+            <span>Pending Offline: <span id="pendingCount">0</span></span>
+            <button style="width:auto; padding:5px 15px; font-size:14px; margin:0;" onclick="syncData()">Sync Now</button>
+        </div>
+    </div>
+
+    <div class="card">
+        <form id="transactionForm" onsubmit="handleSubmit(event)">
+            
+            <!-- 1. Method Selection -->
+            <label>How are you making this transaction?</label>
+            <select id="method" onchange="toggleFormMode()">
+                <option value="">Select Method...</option>
+                <option value="M-Pesa">📱 M-Pesa (Paste SMS)</option>
+                <option value="Cash">💰 Cash</option>
+                <option value="Bank Transfer">🏦 Bank Transfer</option>
+            </select>
+
+            <!-- M-PESA MODE -->
+            <div id="mpesaMode" class="section-hidden">
+                <label>Paste M-Pesa SMS Message</label>
+                <textarea id="smsText" rows="4" placeholder="Paste full message here..." oninput="parseMpesa()"></textarea>
+                
+                <div id="parsedData" class="parsed-preview section-hidden">
+                    <strong>Detected:</strong><br>
+                    <span id="parsedPreviewText"></span>
+                </div>
+
+                <label>Transaction Category</label>
+                <select id="mpesaCategory"></select>
+            </div>
+
+            <!-- MANUAL MODE (Cash/Bank) -->
+            <div id="manualMode" class="section-hidden">
+                <label>Is this Income or Expense?</label>
+                <select id="type" onchange="updateManualCategories()">
+                    <option value="">Select...</option>
+                    <option value="Income">Income (Money Received)</option>
+                    <option value="Expense">Expense (Money Paid/Spent)</option>
+                </select>
+
+                <label>Transaction Date</label>
+                <input type="date" id="date">
+
+                <label>Amount (KES)</label>
+                <input type="number" id="amount" step="0.01" placeholder="0.00">
+
+                <label>Person or Business Name</label>
+                <input type="text" id="name" placeholder="Who did you pay / who paid you?">
+
+                <label>Transaction Category</label>
+                <select id="manualCategory"></select>
+
+                <label>Notes (Optional)</label>
+                <input type="text" id="notes" placeholder="Extra context...">
+
+                <input type="hidden" id="payMethod" value="">
+            </div>
+
+            <button type="submit" id="submitBtn">Save Transaction</button>
+        </form>
+    </div>
+</div>
+
+<script>
+    // ===== CONFIGURATION =====
+    const API_URL = 'https://script.google.com/macros/s/AKfycbz_54YqtjCw8J7ZgzMhfuLy2md5sFkxpiiXCa6zaWkQfTGhwJ1np1h3CM6P3euwt_etOQ/exec';
+    
+    // UPDATED CATEGORIES
+    const CATEGORIES = {
+        INCOME: [
+            "Freelance Work", "Product Sale", "Service Fee", "Consultation", "Other Income",
+            "Designing Fee", "Embroidery Softwares Pay", "Commission", 
+            "Electrical works pay", "EMB & Machines", "Gifts"
+        ],
+        EXPENSE: [
+            "Materials", "Transport (bus)", "Transport (Motorbike)", "Utilities", "Rent", 
+            "Equipment", "Marketing", "Supplies", "Meals", "Airtime/Internet", 
+            "Other Expense", "Education", "Food", "Water", "Groceries/Fruits", 
+            "Entertainment", "Health & Medical", "Miscellaneous", "Gifts"
+        ]
+    };
+
+    // ===== DATABASE (IndexedDB) =====
+    let db;
+    const DB_NAME = "FinanceTrackerDB";
+    const STORE_NAME = "transactions";
+
+    function initDB() {
+        return new Promise((resolve, reject) => {
+            const request = indexedDB.open(DB_NAME, 1);
+            request.onerror = (e) => reject(e.target.error);
+            request.onsuccess = (e) => { db = e.target.result; resolve(db); };
+            request.onupgradeneeded = (e) => {
+                const database = e.target.result;
+                if (!database.objectStoreNames.contains(STORE_NAME)) {
+                    database.createObjectStore(STORE_NAME, { keyPath: 'id', autoIncrement: true });
+                }
+            };
+        });
+    }
+
+    async function saveToLocal(data) {
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(STORE_NAME, 'readwrite');
+            const store = tx.objectStore(STORE_NAME);
+            const request = store.add({ ...data, synced: 0, timestamp: new Date().toISOString() });
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+    }
+
+    async function getUnsynced() {
+        return new Promise((resolve) => {
+            const tx = db.transaction(STORE_NAME, 'readonly');
+            const store = tx.objectStore(STORE_NAME);
+            const request = store.getAll();
+            request.onsuccess = () => {
+                resolve(request.result.filter(item => item.synced === 0));
+            };
+        });
+    }
+
+    async function markSynced(id) {
+        return new Promise((resolve) => {
+            const tx = db.transaction(STORE_NAME, 'readwrite');
+            const store = tx.objectStore(STORE_NAME);
+            const getRequest = store.get(id);
+            getRequest.onsuccess = () => {
+                const data = getRequest.result;
+                data.synced = 1;
+                store.put(data);
+                resolve();
+            };
+        });
+    }
+
+    // ===== LOGIC =====
+
+    document.addEventListener('DOMContentLoaded', async () => {
+        await initDB();
+        updateConnectionStatus();
+        setInterval(updateConnectionStatus, 5000);
+        document.getElementById('date').valueAsDate = new Date();
+        
+        // Safety check: ensure URL is set
+        if (API_URL === 'YOUR_GOOGLE_SCRIPT_URL_HERE' || API_URL === '') {
+            console.warn("WARNING: API_URL is not set! Please edit the file and paste your Google Script URL.");
+        }
+    });
+
+    function updateConnectionStatus() {
+        const bar = document.getElementById('statusBar');
+        if (navigator.onLine) {
+            bar.className = "status-bar online";
+            bar.innerHTML = "● Online";
+            checkPending();
+        } else {
+            bar.className = "status-bar offline";
+            bar.innerHTML = "● Offline (Saving Locally)";
+        }
+    }
+
+    async function checkPending() {
+        const pending = await getUnsynced();
+        const count = pending.length;
+        document.getElementById('pendingCount').innerText = count;
+        document.getElementById('pendingCard').style.display = count > 0 ? 'block' : 'none';
+    }
+
+    // --- Core Toggle Logic ---
+    function toggleFormMode() {
+        const method = document.getElementById('method').value;
+        const mpesaDiv = document.getElementById('mpesaMode');
+        const manualDiv = document.getElementById('manualMode');
+
+        // Hide both first
+        mpesaDiv.style.display = 'none';
+        manualDiv.style.display = 'none';
+
+        if (method === 'M-Pesa') {
+            mpesaDiv.style.display = 'block'; // Show M-Pesa
+            loadMpesaCategories(); 
+        } else if (method === 'Cash' || method === 'Bank Transfer') {
+            manualDiv.style.display = 'block'; // Show Manual
+            document.getElementById('payMethod').value = method;
+            updateManualCategories();
+        }
+    }
+
+    // --- Category Loading ---
+
+    function loadMpesaCategories() {
+        const select = document.getElementById('mpesaCategory');
+        select.innerHTML = '<option value="">Select Category</option>';
+        // Load all categories for M-Pesa initially
+        const all = [...CATEGORIES.INCOME, ...CATEGORIES.EXPENSE];
+        populateSelect(select, all);
+    }
+
+    function updateManualCategories() {
+        const type = document.getElementById('type').value;
+        const select = document.getElementById('manualCategory');
+        select.innerHTML = '<option value="">Select Category</option>';
+
+        if (type === 'Income') {
+            populateSelect(select, CATEGORIES.INCOME);
+        } else if (type === 'Expense') {
+            populateSelect(select, CATEGORIES.EXPENSE);
+        }
+    }
+
+    function populateSelect(selectElement, list) {
+        list.forEach(cat => {
+            const opt = document.createElement('option');
+            opt.value = cat;
+            opt.innerText = cat;
+            selectElement.appendChild(opt);
+        });
+    }
+
+    // --- M-Pesa Parser ---
+
+    function parseMpesa() {
+        const sms = document.getElementById('smsText').value;
+        const previewDiv = document.getElementById('parsedData');
+        const previewText = document.getElementById('parsedPreviewText');
+        const categorySelect = document.getElementById('mpesaCategory');
+
+        if (!sms) { 
+            previewDiv.style.display = 'none'; 
+            return; 
+        }
+
+        // Extract Amount
+        const amtMatch = sms.match(/[Kk][Ss][Hh]\s?([\d,]+\.?\d*)/);
+        let amount = 0;
+        if (amtMatch) amount = amtMatch[1].replace(',', '');
+
+        // Determine Type
+        let type = "Expense";
+        let categoriesToShow = CATEGORIES.EXPENSE;
+
+        if (sms.toLowerCase().includes("received") || sms.toLowerCase().includes("reversal")) {
+            type = "Income";
+            categoriesToShow = CATEGORIES.INCOME;
+        }
+
+        // Smart Filter: Update dropdown
+        categorySelect.innerHTML = '<option value="">Select Category</option>';
+        populateSelect(categorySelect, categoriesToShow);
+
+        // Show Preview
+        previewText.innerHTML = `
+            Type: <strong>${type}</strong> (Auto-detected)<br>
+            Amount: <strong>Ksh ${amount}</strong>
+        `;
+        previewDiv.style.display = 'block';
+    }
+
+    // --- Submission ---
+
+    async function handleSubmit(e) {
+        e.preventDefault();
+        const method = document.getElementById('method').value;
+        let payload = { method: method };
+
+        if (method === 'M-Pesa') {
+            payload.mode = 'mpesa';
+            payload.sms = document.getElementById('smsText').value;
+            payload.category = document.getElementById('mpesaCategory').value;
+            // Determine Type locally
+            payload.type = payload.sms.toLowerCase().includes("received") ? 'Income' : 'Expense';
+        } else {
+            payload.mode = 'manual';
+            payload.type = document.getElementById('type').value;
+            payload.date = document.getElementById('date').value;
+            payload.amount = document.getElementById('amount').value;
+            payload.name = document.getElementById('name').value;
+            payload.category = document.getElementById('manualCategory').value;
+            payload.notes = document.getElementById('notes').value;
+            payload.payMethod = document.getElementById('payMethod').value;
+        }
+
+        if (!payload.category) {
+            alert("Please select a category.");
+            return;
+        }
+
+        await saveToLocal(payload);
+        
+        if (navigator.onLine) {
+            await syncData();
+            alert("Saved & Synced!");
+        } else {
+            alert("Saved Locally (Offline).");
+        }
+
+        document.getElementById('transactionForm').reset();
+        document.getElementById('parsedData').style.display = 'none';
+        
+        // Re-trigger the logic to hide fields properly
+        document.getElementById('mpesaMode').style.display = 'none';
+        document.getElementById('manualMode').style.display = 'none';
+        
+        document.getElementById('date').valueAsDate = new Date();
+        checkPending();
+    }
+
+    async function syncData() {
+        const pending = await getUnsynced();
+        if (pending.length === 0) return;
+
+        for (let item of pending) {
+            if (item.synced === 1) continue;
+
+            try {
+                const response = await fetch(API_URL, {
+                    method: 'POST',
+                    body: JSON.stringify(item),
+                    headers: { 'Content-Type': 'application/json' }
+                });
+                const res = await response.json();
+                
+                if (res.status === 'success') {
+                    await markSynced(item.id);
+                } else {
+                    console.error("Sync error", res.message);
+                    throw new Error(res.message);
+                }
+            } catch (err) {
+                console.error("Connection failed", err);
+                // Only alert if we are NOT currently online (to avoid annoying popups if server is just slow)
+                if (!navigator.onLine) {
+                    alert("Sync failed. Will retry later.");
+                }
+                break; 
+            }
+        }
+        checkPending();
+    }
+</script>
+</body>
+</html>
