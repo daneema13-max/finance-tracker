@@ -327,7 +327,7 @@
         
         if (navigator.onLine) {
             await syncData();
-            alert("Saved & Synced!");
+            alert("Processing...");
         } else {
             alert("Saved Locally (Offline).");
         }
@@ -361,15 +361,13 @@
                 if (res.status === 'success') {
                     await markSynced(item.id);
                 } else {
-                    console.error("Sync error", res.message);
+                    // Show the actual error from the server
+                    alert("Sync Error: " + res.message); 
                     throw new Error(res.message);
                 }
             } catch (err) {
-                console.error("Connection failed", err);
-                // Only alert if we are NOT currently online (to avoid annoying popups if server is just slow)
-                if (!navigator.onLine) {
-                    alert("Sync failed. Will retry later.");
-                }
+                // Show connection errors
+                alert("Connection Failed: " + err.message); 
                 break; 
             }
         }
